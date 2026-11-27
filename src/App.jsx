@@ -112,7 +112,7 @@ export default function App() {
     if (!isSuperAdmin) return;
     try {
       const data = await api.getAllSocieties();
-      setSocieties(data.societies || []);
+      setSocieties(Array.isArray(data) ? data : (data.societies || []));
     } catch (err) {
       notify(err.message);
     }
@@ -338,6 +338,11 @@ export default function App() {
 
         <div className="sidebar-footer">
           <strong style={{ fontSize: 12 }}>{societyInfo.name || state?.settings?.societyName || 'My Society'}</strong>
+          {isAdmin && (state?.settings?.societyCode || societyInfo.societyCode) && (
+            <span style={{ fontSize: 11, color: '#93c5fd', fontWeight: 700 }}>
+              Code: {state?.settings?.societyCode || societyInfo.societyCode}
+            </span>
+          )}
           <span style={{ opacity: 0.7, fontSize: 11 }}>by Sequel Gem Corporation</span>
           <button className="btn btn-secondary btn-sm" style={{ marginTop: 6 }} onClick={handleLogout}>
             <LogOut size={13} /> Logout
@@ -430,8 +435,9 @@ export default function App() {
               settings={state.settings}
               isAdmin={isAdmin}
               currentFlat={currentFlat}
-              onVerifyUpi={(id, utr) => runAction(() => api.verifyUpiBill(id, utr), 'UTR verified! Bill marked Paid.')}
-              onSimulateWebhook={(body) => runAction(() => api.simulateWebhookPay(body), 'Gateway webhook verified & marked Paid!')}
+              onVerifyUpi={(id, utr) => runAction(() => api.verifyUpiBill(id, utr), isAdmin ? 'UTR verified! Bill marked Paid.' : 'UTR submitted for Treasurer confirmation.')}
+              onConfirmPaid={(id, utr) => runAction(() => api.toggleBillPaid(id, { status: 'Paid', paymentMode: 'UPI-QR', transactionRef: utr }), 'Payment confirmed & marked Paid!')}
+              onUpdateUpi={(upiId) => runAction(() => api.updateSettings({ upiId }), 'Treasurer UPI ID updated!')}
               onNotify={notify}
               onNavigate={setTab}
             />

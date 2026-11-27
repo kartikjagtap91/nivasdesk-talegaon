@@ -31,6 +31,8 @@ function sid() {
 
 export const api = {
   // Auth
+  getSocietiesList: () => request('/api/auth/societies-list'),
+  memberEnter: (body) => request('/api/auth/member-enter', { method: 'POST', body: JSON.stringify(body) }),
   registerSociety: (body) => request('/api/auth/register-society', { method: 'POST', body: JSON.stringify(body) }),
   login: (body) => request('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   addMember: (body) => request('/api/auth/add-member', { method: 'POST', body: JSON.stringify(body) }),
@@ -60,7 +62,6 @@ export const api = {
   generateBills: (body) => request('/api/bills/generate', { method: 'POST', body: JSON.stringify(body) }),
   toggleBillPaid: (id, body) => request(`/api/bills/${id}/pay`, { method: 'PATCH', body: JSON.stringify(body) }),
   verifyUpiBill: (id, utr) => request(`/api/bills/${id}/verify-upi`, { method: 'POST', body: JSON.stringify({ utr }) }),
-  simulateWebhookPay: (body) => request('/api/webhooks/upi', { method: 'POST', body: JSON.stringify(body) }),
   deleteBill: (id) => request(`/api/bills/${id}`, { method: 'DELETE' }),
 
   // Tickets

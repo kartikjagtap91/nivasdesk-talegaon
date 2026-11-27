@@ -1,23 +1,27 @@
 import express from 'express';
+import { requireAdmin } from './auth.js';
 import {
   getSocietiesRegistry,
-  saveSocietiesRegistry,
   getSocietyMeta,
   getSocietyDb,
   saveSocietyDb,
   updateSocietyMeta,
   resetSocietyToSeed,
   clearSocietyData,
-  makeId,
-  isPlanActive
+  isValidSocietyId,
+  isPlanActive,
+  getPlanSummary
 } from './db.js';
 
 const router = express.Router();
 
-/** Middleware: verify user belongs to this society */
+/** Middleware: verify user belongs to this society & societyId is safe */
 function guardSociety(req, res, next) {
   const { societyId } = req.user;
   const paramId = req.params.societyId || req.body.societyId || req.query.societyId;
+  if (paramId && !isValidSocietyId(paramId)) {
+    return res.status(400).json({ error: 'Invalid society ID.' });
+  }
   if (req.user.role === 'superadmin') return next();
   if (!paramId || paramId !== societyId) {
     return res.status(403).json({ error: 'You can only access your own society.' });
@@ -37,7 +41,7 @@ function requireActivePlan(req, res, next) {
     });
   }
   next();
-};
+}
 
 // ── GET /api/societies ─── Superadmin: list all; User: their own ────────────
 router.get('/', (req, res) => {
@@ -51,31 +55,105 @@ router.get('/', (req, res) => {
 // ── GET /api/societies/:societyId/state ──────────────────────────────────────
 router.get('/:societyId/state', guardSociety, (req, res) => {
   const db = getSocietyDb(req.params.societyId);
-  // Strip password hashes before sending
-  const safe = {
-    ...db,
-    users: (db.users || []).map(({ passwordHash: _, ...u }) => u)
-  };
   const meta = getSocietyMeta(req.params.societyId);
-  res.json({ ...safe, _plan: meta });
+  const isAdmin = req.user.role === 'admin' || req.user.role === 'superadmin';
+
+  // Privacy: residents do not receive user account emails or other flats' private phone/email
+  const safeUsers = isAdmin
+    ? (db.users || []).map(({ passwordHash: _, ...u }) => u)
+    : [];
+
+  const safeUnits = isAdmin
+    ? db.units
+    : (db.units || []).map((u) => {
+        const isOwnFlat = req.user.flatNo && u.flatNo === req.user.flatNo;
+        return {
+          ...u,
+          phone: isOwnFlat ? u.phone : '',
+          email: isOwnFlat ? u.email : ''
+        };
+      });
+
+  const safeSettings = {
+    ...db.settings,
+    societyCode: isAdmin ? (db.settings?.societyCode || meta?.societyCode || '') : undefined
+  };
+
+  res.json({
+    ...db,
+    settings: safeSettings,
+    units: safeUnits,
+    users: safeUsers,
+    _plan: getPlanSummary(meta)
+  });
 });
 
 // ── PUT /api/societies/:societyId/settings ───────────────────────────────────
-router.put('/:societyId/settings', guardSociety, requireActivePlan, (req, res) => {
+// Only Committee Head / Treasurer (admin) can update settings, UPI ID, rates, or Society Code
+router.put('/:societyId/settings', guardSociety, requireAdmin, requireActivePlan, (req, res) => {
   const db = getSocietyDb(req.params.societyId);
-  db.settings = { ...db.settings, ...req.body };
+  const allowed = [
+    'societyName',
+    'tagline',
+    'registrationNo',
+    'upiId',
+    'bankName',
+    'openingBankBalance',
+    'defaultMaintenanceRate',
+    'defaultSinkingFund',
+    'waterChargePerUnit',
+    'lateFeePerMonth',
+    'secretaryName',
+    'treasurerName',
+    'societyCode'
+  ];
+
+  const patch = {};
+  for (const key of allowed) {
+    if (req.body[key] !== undefined) {
+      patch[key] = req.body[key];
+    }
+  }
+
+  if (patch.upiId !== undefined) {
+    const upi = String(patch.upiId).trim();
+    if (!upi || !upi.includes('@')) {
+      return res.status(400).json({ error: 'Enter a valid UPI ID (e.g., treasurer@okaxis).' });
+    }
+    patch.upiId = upi;
+  }
+
+  if (patch.societyCode !== undefined) {
+    const code = String(patch.societyCode).trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+    if (code.length < 4) {
+      return res.status(400).json({ error: 'Society Code must be at least 4 characters (letters/numbers).' });
+    }
+    patch.societyCode = code;
+  }
+
+  db.settings = { ...db.settings, ...patch };
   saveSocietyDb(req.params.societyId, db);
+
+  // Sync name / tagline / societyCode to registry metadata
+  const metaPatch = {};
+  if (patch.societyName) metaPatch.name = String(patch.societyName).trim();
+  if (patch.tagline !== undefined) metaPatch.tagline = String(patch.tagline).trim();
+  if (patch.societyCode) metaPatch.societyCode = patch.societyCode;
+  if (Object.keys(metaPatch).length > 0) {
+    updateSocietyMeta(req.params.societyId, metaPatch);
+  }
+
   res.json(db.settings);
 });
 
 // ── POST /api/societies/:societyId/reset ─────────────────────────────────────
-router.post('/:societyId/reset', guardSociety, (req, res) => {
+router.post('/:societyId/reset', guardSociety, requireAdmin, requireActivePlan, (req, res) => {
   const data = resetSocietyToSeed(req.params.societyId);
   res.json(data);
 });
 
 // ── POST /api/societies/:societyId/clear ─────────────────────────────────────
-router.post('/:societyId/clear', guardSociety, (req, res) => {
+router.post('/:societyId/clear', guardSociety, requireAdmin, requireActivePlan, (req, res) => {
   const data = clearSocietyData(req.params.societyId);
   res.json(data);
 });
@@ -83,6 +161,7 @@ router.post('/:societyId/clear', guardSociety, (req, res) => {
 // ── Superadmin: extend subscription ─────────────────────────────────────────
 router.post('/:societyId/subscribe', (req, res) => {
   if (req.user.role !== 'superadmin') return res.status(403).json({ error: 'Super-admin only.' });
+  if (!isValidSocietyId(req.params.societyId)) return res.status(400).json({ error: 'Invalid society ID.' });
   const months = Number(req.body.months || 1);
   const meta = getSocietyMeta(req.params.societyId);
   if (!meta) return res.status(404).json({ error: 'Society not found.' });
@@ -96,44 +175,6 @@ router.post('/:societyId/subscribe', (req, res) => {
   });
   res.json(updated);
 });
-
-// Generic per-society CRUD factory
-function societyCrud(router) {
-  const makeRoutes = (resource, getArr, setArr) => {
-    // GET all
-    router.get(`/:societyId/${resource}`, guardSociety, (req, res) => {
-      const db = getSocietyDb(req.params.societyId);
-      res.json(getArr(db));
-    });
-
-    // POST add
-    router.post(`/:societyId/${resource}`, guardSociety, requireActivePlan, (req, res) => {
-      res.status(405).json({ error: `Use the main /api/societies/:id/state endpoint for mutations on ${resource}` });
-    });
-
-    // DELETE one
-    router.delete(`/:societyId/${resource}/:itemId`, guardSociety, requireActivePlan, (req, res) => {
-      const db = getSocietyDb(req.params.societyId);
-      const arr = getArr(db).filter((x) => x.id !== req.params.itemId);
-      setArr(db, arr);
-      saveSocietyDb(req.params.societyId, db);
-      res.json({ ok: true });
-    });
-  };
-
-  makeRoutes('expenses', (db) => db.expenses, (db, v) => { db.expenses = v; });
-  makeRoutes('light-bills', (db) => db.lightBills, (db, v) => { db.lightBills = v; });
-  makeRoutes('tickets', (db) => db.tickets, (db, v) => { db.tickets = v; });
-  makeRoutes('units', (db) => db.units, (db, v) => { db.units = v; });
-  makeRoutes('vendors', (db) => db.vendors, (db, v) => { db.vendors = v; });
-  makeRoutes('staff', (db) => db.staff, (db, v) => { db.staff = v; });
-  makeRoutes('notices', (db) => db.notices, (db, v) => { db.notices = v; });
-  makeRoutes('polls', (db) => db.polls, (db, v) => { db.polls = v; });
-  makeRoutes('bookings', (db) => db.bookings, (db, v) => { db.bookings = v; });
-  makeRoutes('documents', (db) => db.documents, (db, v) => { db.documents = v; });
-}
-
-societyCrud(router);
 
 export { requireActivePlan, guardSociety };
 export default router;

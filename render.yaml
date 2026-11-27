@@ -8,3 +8,9 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SUPER_EMAIL
+        sync: false
+      - key: SUPER_PASS
+        sync: false

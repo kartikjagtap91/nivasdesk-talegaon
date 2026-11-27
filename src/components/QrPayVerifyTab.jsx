@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { QrCode, CheckCircle2, ShieldCheck, Zap, Printer } from 'lucide-react';
+import { QrCode, CheckCircle2, ShieldCheck, Printer, Edit3, Clock } from 'lucide-react';
 import UpiQrBox from './UpiQrBox';
 import { formatINR } from '../utils';
 
@@ -9,7 +9,8 @@ export default function QrPayVerifyTab({
   isAdmin,
   currentFlat,
   onVerifyUpi,
-  onSimulateWebhook,
+  onConfirmPaid,
+  onUpdateUpi,
   onNotify,
   onNavigate
 }) {
@@ -25,7 +26,13 @@ export default function QrPayVerifyTab({
 
   const [selectedId, setSelectedId] = useState(unpaidBills[0]?.id || '');
   const [utr, setUtr] = useState('');
-  const [lastVerifiedBill, setLastVerifiedBill] = useState(null);
+  const [lastUpdatedBill, setLastUpdatedBill] = useState(null);
+  const [editingUpi, setEditingUpi] = useState(false);
+  const [upiDraft, setUpiDraft] = useState(settings.upiId || '');
+
+  useEffect(() => {
+    setUpiDraft(settings.upiId || '');
+  }, [settings.upiId]);
 
   useEffect(() => {
     if (!unpaidBills.some((b) => b.id === selectedId)) {
@@ -40,26 +47,26 @@ export default function QrPayVerifyTab({
     if (!activeBill) return;
     const res = await onVerifyUpi(activeBill.id, utr);
     setUtr('');
-    if (res?.bill) setLastVerifiedBill(res.bill);
+    if (res?.bill) setLastUpdatedBill(res.bill);
   };
 
-  const handleWebhookSim = async () => {
-    if (!activeBill) return;
-    const res = await onSimulateWebhook({
-      billId: activeBill.id,
-      amount: activeBill.total,
-      transactionRef: `GW-${Date.now().toString().slice(-10)}`
-    });
-    if (res?.bill) setLastVerifiedBill(res.bill);
+  const handleSaveUpi = async (e) => {
+    e.preventDefault();
+    if (!upiDraft.trim() || !upiDraft.includes('@')) {
+      onNotify('Enter a valid UPI ID (e.g., treasurer@okaxis)');
+      return;
+    }
+    await onUpdateUpi(upiDraft.trim());
+    setEditingUpi(false);
   };
 
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Maintenance Scanner & Payment Verification</h1>
+          <h1 className="page-title">Maintenance Scanner &amp; Payment Verification</h1>
           <p className="page-sub">
-            All pending maintenance QR codes and instant payment verification in one place — scan, pay, verify UTR, and get your receipt.
+            Scan the building QR code, pay to the Treasurer&apos;s UPI ID, and submit your 12-digit UTR for verification.
           </p>
         </div>
         <button className="btn btn-secondary" onClick={() => onNavigate('billing')}>
@@ -67,13 +74,53 @@ export default function QrPayVerifyTab({
         </button>
       </div>
 
-      {lastVerifiedBill && (
+      {/* Treasurer UPI ID Banner (Admin can change inline) */}
+      <div
+        className="card"
+        style={{
+          marginBottom: 18,
+          background: '#f8fafc',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          flexWrap: 'wrap'
+        }}
+      >
+        <div>
+          <div style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>Active Treasurer / Society UPI ID</div>
+          <div style={{ fontSize: 16, fontWeight: 800, color: '#0f172a' }}>
+            <code>{settings.upiId || 'Not configured'}</code>
+            {settings.treasurerName ? <span style={{ fontSize: 12, fontWeight: 500, color: '#64748b', marginLeft: 8 }}>({settings.treasurerName})</span> : null}
+          </div>
+        </div>
+        {isAdmin && !editingUpi && (
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditingUpi(true)}>
+            <Edit3 size={14} /> Change Treasurer UPI ID
+          </button>
+        )}
+        {isAdmin && editingUpi && (
+          <form onSubmit={handleSaveUpi} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input
+              className="input"
+              required
+              placeholder="treasurer@okaxis"
+              value={upiDraft}
+              onChange={(e) => setUpiDraft(e.target.value)}
+            />
+            <button type="submit" className="btn btn-primary btn-sm">Save UPI</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setEditingUpi(false); setUpiDraft(settings.upiId || ''); }}>Cancel</button>
+          </form>
+        )}
+      </div>
+
+      {lastUpdatedBill && (
         <div
           className="card"
           style={{
             marginBottom: 18,
-            background: '#ecfdf5',
-            borderColor: '#10b981',
+            background: lastUpdatedBill.status === 'Paid' ? '#ecfdf5' : '#fffbeb',
+            borderColor: lastUpdatedBill.status === 'Paid' ? '#10b981' : '#f59e0b',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -82,15 +129,26 @@ export default function QrPayVerifyTab({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <CheckCircle2 size={20} color="#059669" />
+            {lastUpdatedBill.status === 'Paid' ? <CheckCircle2 size={20} color="#059669" /> : <Clock size={20} color="#d97706" />}
             <div>
-              <strong>Payment Verified & Marked Paid!</strong> Flat {lastVerifiedBill.flatNo} ({lastVerifiedBill.month}) —{' '}
-              {formatINR(lastVerifiedBill.total)} • Ref: <code>{lastVerifiedBill.transactionRef}</code>
+              {lastUpdatedBill.status === 'Paid' ? (
+                <>
+                  <strong>Payment Confirmed &amp; Marked Paid!</strong> Flat {lastUpdatedBill.flatNo} ({lastUpdatedBill.month}) —{' '}
+                  {formatINR(lastUpdatedBill.total)} • Ref: <code>{lastUpdatedBill.transactionRef}</code>
+                </>
+              ) : (
+                <>
+                  <strong>UTR Submitted for Treasurer Verification!</strong> Flat {lastUpdatedBill.flatNo} ({lastUpdatedBill.month}) —{' '}
+                  UTR: <code>{lastUpdatedBill.submittedUtr}</code>. Treasurer will confirm shortly.
+                </>
+              )}
             </div>
           </div>
-          <button className="btn btn-secondary btn-sm" onClick={() => window.print()}>
-            <Printer size={14} /> Print Confirmation
-          </button>
+          {lastUpdatedBill.status === 'Paid' && (
+            <button className="btn btn-secondary btn-sm" onClick={() => window.print()}>
+              <Printer size={14} /> Print Confirmation
+            </button>
+          )}
         </div>
       )}
 
@@ -117,6 +175,9 @@ export default function QrPayVerifyTab({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {unpaidBills.map((bill) => {
                 const selected = bill.id === activeBill?.id;
+                const badgeCls =
+                  bill.status === 'Overdue' ? 'badge-red' :
+                  bill.status === 'Pending Verification' ? 'badge-blue' : 'badge-amber';
                 return (
                   <button
                     key={bill.id}
@@ -142,12 +203,15 @@ export default function QrPayVerifyTab({
                       <div style={{ fontSize: 12, color: '#64748b' }}>
                         Month: {bill.month} • Maint {formatINR(bill.maintenance)} + Sink {formatINR(bill.sinkingFund)} + Water {formatINR(bill.waterCharge)}
                       </div>
+                      {bill.submittedUtr && (
+                        <div style={{ fontSize: 11, color: '#1d4ed8', marginTop: 2 }}>
+                          Submitted UTR: <code>{bill.submittedUtr}</code>
+                        </div>
+                      )}
                     </div>
                     <div style={{ textAlign: 'right' }}>
                       <div style={{ fontWeight: 800, fontSize: 15 }}>{formatINR(bill.total)}</div>
-                      <span className={`badge ${bill.status === 'Overdue' ? 'badge-red' : 'badge-amber'}`}>
-                        {bill.status}
-                      </span>
+                      <span className={`badge ${badgeCls}`}>{bill.status}</span>
                     </div>
                   </button>
                 );
@@ -161,7 +225,7 @@ export default function QrPayVerifyTab({
               <div className="card-header">
                 <h3 className="card-title">
                   <QrCode size={16} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-                  2. Scan QR & Verify Payment — {activeBill.flatNo}
+                  2. Scan QR &amp; Submit Payment — {activeBill.flatNo}
                 </h3>
               </div>
 
@@ -173,9 +237,29 @@ export default function QrPayVerifyTab({
                 onNotify={onNotify}
               />
 
+              {isAdmin && activeBill.status === 'Pending Verification' && activeBill.submittedUtr && (
+                <div style={{ marginTop: 14, padding: 12, borderRadius: 10, background: '#eff6ff', border: '1px solid #bfdbfe' }}>
+                  <div style={{ fontSize: 13, marginBottom: 8 }}>
+                    Resident submitted UTR: <code>{activeBill.submittedUtr}</code>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-success btn-sm"
+                    onClick={async () => {
+                      const updated = await onConfirmPaid(activeBill.id, activeBill.submittedUtr);
+                      if (updated) setLastUpdatedBill(updated);
+                    }}
+                  >
+                    <CheckCircle2 size={14} /> Confirm &amp; Mark Paid
+                  </button>
+                </div>
+              )}
+
               <form onSubmit={handleVerifySubmit} style={{ marginTop: 16 }}>
                 <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#475569', marginBottom: 6 }}>
-                  3. Enter 12-Digit UPI UTR / Transaction ID to Verify & Mark Paid
+                  {isAdmin
+                    ? '3. Enter 12-Digit UPI UTR to Verify & Mark Paid Immediately'
+                    : '3. Enter 12-Digit UPI UTR / Transaction ID (Treasurer will confirm)'}
                 </label>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <input
@@ -187,32 +271,10 @@ export default function QrPayVerifyTab({
                     onChange={(e) => setUtr(e.target.value)}
                   />
                   <button type="submit" className="btn btn-success">
-                    <ShieldCheck size={15} /> Verify & Mark Paid
+                    <ShieldCheck size={15} /> {isAdmin ? 'Verify & Mark Paid' : 'Submit UTR'}
                   </button>
                 </div>
               </form>
-
-              <div
-                style={{
-                  marginTop: 14,
-                  padding: 12,
-                  borderRadius: 9,
-                  background: '#f8fafc',
-                  border: '1px solid #e2e8f0',
-                  fontSize: 12,
-                  color: '#475569'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span>
-                    <strong>Live Auto-Verification Ready:</strong> Connect Razorpay / Cashfree / PhonePe webhook to{' '}
-                    <code>POST /api/webhooks/upi</code> for zero-typing instant mark-paid.
-                  </span>
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={handleWebhookSim}>
-                    <Zap size={13} /> Test Auto-Webhook
-                  </button>
-                </div>
-              </div>
             </div>
           )}
         </div>
@@ -231,7 +293,7 @@ export default function QrPayVerifyTab({
                   <th>Resident</th>
                   <th>Month</th>
                   <th>Amount</th>
-                  <th>Mode & Verified Ref</th>
+                  <th>Mode &amp; Verified Ref</th>
                   <th>Date</th>
                 </tr>
               </thead>
